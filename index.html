@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#12263a" />
+    <title>Aula Abierta | Talleres profesionales</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="config.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#inicio"><span class="brand-mark">A</span><span>Aula Abierta</span></a>
+      <nav><a href="#talleres">Talleres</a><a href="#gestion" id="manageLink" hidden>Administración</a></nav>
+      <div class="account" id="account"></div>
+    </header>
+    <main>
+      <section class="hero" id="inicio">
+        <p class="eyebrow">FORMACIÓN PROFESIONAL</p>
+        <h1>Aprende algo que puedas aplicar mañana.</h1>
+        <p class="hero-copy">Explora talleres prácticos, consulta fechas y reserva tu espacio.</p>
+        <a class="button button-light" href="#talleres">Ver talleres</a>
+      </section>
+      <section class="section" id="talleres">
+        <div class="section-heading">
+          <div><p class="eyebrow">AGENDA</p><h2>Próximos talleres</h2></div>
+          <label class="filter">Categoría <select id="categoryFilter"><option value="">Todas</option></select></label>
+        </div>
+        <p class="notice" id="notice" role="status" hidden></p>
+        <div class="workshop-grid" id="workshops"><p class="muted">Cargando talleres…</p></div>
+        <button class="button button-quiet" id="loadMore" hidden>Cargar más</button>
+      </section>
+      <section class="section admin-section" id="gestion" hidden>
+        <div class="section-heading"><div><p class="eyebrow">GESTIÓN</p><h2 id="workshopFormTitle">Crear un taller</h2></div></div>
+        <form id="workshopForm" class="workshop-form">
+          <label>Nombre<input name="name" required maxlength="120" /></label>
+          <label>Categoría<input name="category" required maxlength="60" /></label>
+          <label>Ubicación<input name="location" required maxlength="120" /></label>
+          <label>Cupos<input name="capacity" type="number" min="1" max="10000" value="30" required /></label>
+          <label>Inicio<input name="startAt" type="datetime-local" required /></label>
+          <label>Fin<input name="endAt" type="datetime-local" required /></label>
+          <label class="wide">Descripción<textarea name="description" required rows="3" maxlength="1000"></textarea></label>
+          <div class="wide"><button class="button" id="saveWorkshop" type="submit">Publicar taller</button> <button class="button button-quiet" id="cancelEdit" type="button" hidden>Salir de edición</button></div>
+        </form>
+      </section>
+    </main>
+    <footer><span>Aula Abierta</span><span>Proyecto académico · AWS serverless</span></footer>
+    <dialog id="authDialog">
+      <form method="dialog" class="dialog-close"><button aria-label="Cerrar">×</button></form>
+      <p class="eyebrow">CUENTA</p><h2 id="authTitle">Iniciar sesión</h2>
+      <form id="authForm" class="auth-form">
+        <label>Correo electrónico<input name="email" type="email" autocomplete="username" required /></label>
+        <label>Contraseña<input name="password" type="password" autocomplete="current-password" required minlength="10" /></label>
+        <button class="button" id="authSubmit" type="submit">Entrar</button>
+        <p class="form-help" id="authHelp">Las cuentas de estudiantes y administradores las crea el responsable del sistema.</p>
+      </form>
+    </dialog>
+  </body>
+</html>

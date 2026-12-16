@@ -1,299 +1,166 @@
-'use strict';
-
-const { randomUUID } = require('node:crypto');
-const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
-const {
-  DynamoDBDocumentClient,
-  GetCommand,
-  PutCommand,
-  QueryCommand,
-  TransactWriteCommand,
-  UpdateCommand,
-} = require('@aws-sdk/lib-dynamodb');
-const { EventBridgeClient, PutEventsCommand } = require('@aws-sdk/client-eventbridge');
-const { SchedulerClient, CreateScheduleCommand, UpdateScheduleCommand, DeleteScheduleCommand } = require('@aws-sdk/client-scheduler');
-const { validateWorkshop } = require('./domain');
-const { normalizeRequestPath } = require('./domain');
-
-// AWS_EMULATOR_ENDPOINT is set only by the local emulator workflow. When it is
-// absent, the SDK keeps its normal AWS endpoint resolution for real deployments.
-const emulatorEndpoint = process.env.AWS_EMULATOR_ENDPOINT;
-const awsClientConfig = {
-  ...(emulatorEndpoint ? { endpoint: emulatorEndpoint, disableHostPrefix: true } : {}),
-};
-
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient(awsClientConfig), {
-  marshallOptions: { removeUndefinedValues: true },
-});
-const eventBridge = new EventBridgeClient(awsClientConfig);
-const scheduler = new SchedulerClient(awsClientConfig);
-const TABLE_NAME = process.env.TABLE_NAME;
-const EVENT_BUS_NAME = process.env.EVENT_BUS_NAME;
-
-const response = (statusCode, body, extraHeaders = {}) => ({
-  statusCode,
-  headers: {
-    'content-type': statusCode >= 400 ? 'application/problem+json; charset=utf-8' : 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-    'access-control-allow-origin': process.env.ALLOWED_ORIGIN || 'null',
-    'access-control-allow-headers': 'Content-Type,Authorization',
-    'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
-    ...extraHeaders,
-  },
-  body: body === undefined ? '' : JSON.stringify(body),
-});
-
-function claimsFor(event) {
-  return event.requestContext?.authorizer?.claims || {};
-}
-
-function isAdmin(event) {
-  const groups = claimsFor(event)['cognito:groups'];
-  return (Array.isArray(groups) ? groups : String(groups || '').split(',')).includes('admins');
-}
-
-function userIdFor(event) {
-  return claimsFor(event).sub;
-}
-
-function parseBody(event) {
-  try {
-    return JSON.parse(event.body || '{}');
-  } catch {
-    const error = new Error('El cuerpo de la solicitud debe ser JSON válido.');
-    error.statusCode = 400;
-    throw error;
-  }
-}
-
-async function publish(type, detail) {
-  const result = await eventBridge.send(new PutEventsCommand({
-    Entries: [{
-      EventBusName: EVENT_BUS_NAME,
-      Source: 'workshops.app',
-      DetailType: type,
-      Time: new Date(),
-      Detail: JSON.stringify(detail),
-    }],
-  }));
-  if (result.FailedEntryCount) throw new Error('No se pudo publicar el evento del taller.');
-}
-
-function reminderName(workshopId) {
-  return `workshops-${process.env.STAGE}-${workshopId}`;
-}
-
-async function removeReminder(workshopId) {
-  try {
-    await scheduler.send(new DeleteScheduleCommand({ Name: reminderName(workshopId) }));
-  } catch (error) {
-    if (error.name !== 'ResourceNotFoundException') throw error;
-  }
-}
-
-async function scheduleReminder(workshop) {
-  const reminderAt = Date.parse(workshop.startAt) - 24 * 60 * 60 * 1000;
-  if (!Number.isFinite(reminderAt) || reminderAt <= Date.now()) {
-    await removeReminder(workshop.id);
-    return;
-  }
-  const commandInput = {
-    Name: reminderName(workshop.id),
-    Description: `Reminder for workshop ${workshop.id}`,
-    ScheduleExpression: `at(${new Date(reminderAt).toISOString().slice(0, 19)})`,
-    ScheduleExpressionTimezone: 'UTC',
-    FlexibleTimeWindow: { Mode: 'OFF' },
-    ActionAfterCompletion: 'DELETE',
-    Target: {
-      Arn: process.env.REMINDER_FUNCTION_ARN,
-      RoleArn: process.env.REMINDER_ROLE_ARN,
-      Input: JSON.stringify({ workshopId: workshop.id, name: workshop.name, startAt: workshop.startAt }),
-    },
+(() => {
+  const config = window.APP_CONFIG || {};
+  const storageKey = 'aula-abierta-session';
+  const $ = (selector) => document.querySelector(selector);
+  const state = { items: [], nextToken: null, category: '' };
+  const session = () => {
+    try { return JSON.parse(localStorage.getItem(storageKey) || 'null'); } catch { return null; }
   };
-  try {
-    await scheduler.send(new CreateScheduleCommand(commandInput));
-  } catch (error) {
-    if (error.name !== 'ConflictException') throw error;
-    await scheduler.send(new UpdateScheduleCommand(commandInput));
-  }
-}
-
-async function listWorkshops(event) {
-  const limit = Math.min(Math.max(Number(event.queryStringParameters?.limit || 20), 1), 50);
-  const category = event.queryStringParameters?.category;
-  const startKey = event.queryStringParameters?.nextToken
-    ? JSON.parse(Buffer.from(event.queryStringParameters.nextToken, 'base64url').toString('utf8'))
-    : undefined;
-  const result = await ddb.send(new QueryCommand({
-    TableName: TABLE_NAME,
-    IndexName: category ? 'GSI2' : 'GSI1',
-    KeyConditionExpression: category ? 'GSI2PK = :pk' : 'GSI1PK = :pk',
-    ExpressionAttributeValues: { ':pk': category ? `CATEGORY#${category}` : 'WORKSHOP#ALL' },
-    ScanIndexForward: true,
-    Limit: limit,
-    ExclusiveStartKey: startKey,
-  }));
-  return response(200, {
-    items: (result.Items || []).filter((item) => item.SK === 'META' && item.status !== 'cancelled'),
-    nextToken: result.LastEvaluatedKey
-      ? Buffer.from(JSON.stringify(result.LastEvaluatedKey)).toString('base64url')
-      : null,
-  }, { 'cache-control': 'public, max-age=30' });
-}
-
-async function getWorkshop(id) {
-  const result = await ddb.send(new GetCommand({
-    TableName: TABLE_NAME,
-    Key: { PK: `WORKSHOP#${id}`, SK: 'META' },
-  }));
-  if (!result.Item || result.Item.status === 'cancelled') return response(404, { error: 'Taller no encontrado.' });
-  return response(200, result.Item, { 'cache-control': 'public, max-age=30' });
-}
-
-async function createWorkshop(event) {
-  if (!isAdmin(event)) return response(403, { error: 'Se requiere el rol de administrador.' });
-  const input = parseBody(event);
-  validateWorkshop(input);
-  const now = new Date().toISOString();
-  const item = {
-    PK: `WORKSHOP#${randomUUID()}`,
-    SK: 'META',
-    GSI1PK: 'WORKSHOP#ALL',
-    GSI1SK: input.startAt,
-    GSI2PK: `CATEGORY#${input.category}`,
-    GSI2SK: input.startAt,
-    name: input.name.trim(),
-    description: input.description.trim(),
-    category: input.category.trim(),
-    location: input.location.trim(),
-    startAt: input.startAt,
-    endAt: input.endAt,
-    capacity: input.capacity || 30,
-    registeredCount: 0,
-    status: 'scheduled',
-    createdAt: now,
-    updatedAt: now,
+  const notice = (message, error = false) => {
+    const box = $('#notice');
+    box.textContent = message;
+    box.classList.toggle('error', error);
+    box.hidden = false;
+    window.setTimeout(() => { box.hidden = true; }, 5500);
   };
-  item.id = item.PK.slice('WORKSHOP#'.length);
-  await ddb.send(new PutCommand({ TableName: TABLE_NAME, Item: item, ConditionExpression: 'attribute_not_exists(PK)' }));
-  await publish('WORKSHOP_CREATED', { workshopId: item.id, name: item.name, startAt: item.startAt });
-  try { await scheduleReminder(item); } catch (error) { console.error(JSON.stringify({ level: 'ERROR', message: 'Reminder schedule failed', workshopId: item.id, error: error.message })); }
-  return response(201, item);
-}
-
-async function updateWorkshop(event, id) {
-  if (!isAdmin(event)) return response(403, { error: 'Se requiere el rol de administrador.' });
-  const input = parseBody(event);
-  validateWorkshop(input, { partial: true });
-  const existing = await ddb.send(new GetCommand({ TableName: TABLE_NAME, Key: { PK: `WORKSHOP#${id}`, SK: 'META' } }));
-  if (!existing.Item) return response(404, { error: 'Taller no encontrado.' });
-  validateWorkshop({ ...existing.Item, ...input }, { partial: true });
-  const allowed = ['name', 'description', 'category', 'location', 'startAt', 'endAt', 'capacity', 'status'];
-  const values = Object.entries(input).filter(([key]) => allowed.includes(key));
-  if (!values.length) return response(400, { error: 'No se proporcionaron campos editables.' });
-  const names = { '#updatedAt': 'updatedAt' };
-  const expressionValues = { ':updatedAt': new Date().toISOString() };
-  const assignments = ['#updatedAt = :updatedAt'];
-  values.forEach(([key, value], index) => {
-    names[`#f${index}`] = key;
-    expressionValues[`:v${index}`] = typeof value === 'string' ? value.trim() : value;
-    assignments.push(`#f${index} = :v${index}`);
-    if (key === 'startAt') {
-      assignments.push('GSI1SK = :v' + index, 'GSI2SK = :v' + index);
-    }
-    if (key === 'category') assignments.push('GSI2PK = :categoryPk');
-  });
-  if (input.category) expressionValues[':categoryPk'] = `CATEGORY#${input.category}`;
-  const result = await ddb.send(new UpdateCommand({
-    TableName: TABLE_NAME,
-    Key: { PK: `WORKSHOP#${id}`, SK: 'META' },
-    UpdateExpression: `SET ${assignments.join(', ')}`,
-    ExpressionAttributeNames: names,
-    ExpressionAttributeValues: expressionValues,
-    ConditionExpression: 'attribute_exists(PK)',
-    ReturnValues: 'ALL_NEW',
-  }));
-  const item = result.Attributes;
-  await publish(input.status === 'cancelled' ? 'WORKSHOP_CANCELLED' : 'WORKSHOP_UPDATED', { workshopId: id, name: item.name });
-  try {
-    if (item.status === 'cancelled') await removeReminder(id);
-    else await scheduleReminder(item);
-  } catch (error) { console.error(JSON.stringify({ level: 'ERROR', message: 'Reminder schedule update failed', workshopId: id, error: error.message })); }
-  return response(200, item);
-}
-
-async function deleteWorkshop(event, id) {
-  return updateWorkshop({ ...event, body: JSON.stringify({ status: 'cancelled' }) }, id);
-}
-
-async function registerStudent(event, id) {
-  const userId = userIdFor(event);
-  if (!userId) return response(401, { error: 'Inicia sesión para inscribirte.' });
-  const workshopKey = { PK: `WORKSHOP#${id}`, SK: 'META' };
-  const result = await ddb.send(new GetCommand({ TableName: TABLE_NAME, Key: workshopKey }));
-  const workshop = result.Item;
-  if (!workshop || workshop.status !== 'scheduled') return response(404, { error: 'El taller no está disponible.' });
-  if (workshop.registeredCount >= workshop.capacity) return response(409, { error: 'El taller alcanzó su capacidad.' });
-  const registration = {
-    PK: workshopKey.PK,
-    SK: `REG#USER#${userId}`,
-    userId,
-    registeredAt: new Date().toISOString(),
-    workshopId: id,
-  };
-  try {
-    await ddb.send(new TransactWriteCommand({
-      TransactItems: [
-        {
-          Put: {
-            TableName: TABLE_NAME,
-            Item: registration,
-            ConditionExpression: 'attribute_not_exists(PK)',
-          },
-        },
-        {
-          Update: {
-            TableName: TABLE_NAME,
-            Key: workshopKey,
-            UpdateExpression: 'SET registeredCount = if_not_exists(registeredCount, :zero) + :one',
-            ConditionExpression: 'status = :scheduled AND registeredCount < capacity',
-            ExpressionAttributeValues: { ':zero': 0, ':one': 1, ':scheduled': 'scheduled' },
-          },
-        },
-      ],
-    }));
-  } catch (error) {
-    if (error.name === 'TransactionCanceledException') {
-      return response(409, { error: 'Ya tienes una inscripción o el taller se llenó.' });
-    }
-    throw error;
-  }
-  await publish('STUDENT_REGISTERED', { workshopId: id, userId, email: claimsFor(event).email });
-  return response(201, { message: 'Inscripción confirmada.', workshopId: id, registeredAt: registration.registeredAt });
-}
-
-exports.handler = async (event) => {
-  try {
-    const method = event.httpMethod;
-    const path = normalizeRequestPath(event.path || '', event.requestContext?.stage || process.env.STAGE);
-    if (method === 'OPTIONS') return response(204);
-    if (method === 'GET' && path === '/api/workshops') return await listWorkshops(event);
-    if (method === 'POST' && path === '/api/workshops') return await createWorkshop(event);
-    const match = path.match(/^\/api\/workshops\/([^/]+)(?:\/(register))?$/);
-    if (!match) return response(404, { error: 'Ruta no encontrada.' });
-    const [, id, action] = match;
-    if (method === 'GET' && !action) return await getWorkshop(id);
-    if (method === 'POST' && action === 'register') return await registerStudent(event, id);
-    if (method === 'PUT' && !action) return await updateWorkshop(event, id);
-    if (method === 'DELETE' && !action) return await deleteWorkshop(event, id);
-    return response(405, { error: 'Método no permitido.' }, { allow: 'GET,POST,PUT,DELETE,OPTIONS' });
-  } catch (error) {
-    console.error(JSON.stringify({ level: 'ERROR', message: error.message, stack: error.stack }));
-    return response(error.statusCode || 500, {
-      title: error.statusCode ? 'Solicitud no válida' : 'Error interno',
-      status: error.statusCode || 500,
-      error: error.statusCode ? error.message : 'Ocurrió un error interno.',
-      type: 'about:blank',
+  const api = async (path, options = {}) => {
+    const token = session()?.idToken;
+    const response = await fetch(`${config.apiUrl}${path}`, {
+      ...options,
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: token } : {}), ...(options.headers || {}) },
     });
+    const data = response.status === 204 ? null : await response.json();
+    if (!response.ok) throw new Error(data?.error || `La solicitud falló (${response.status}).`);
+    return data;
+  };
+  const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+  const date = (value) => new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
+  const dateInput = (value) => {
+    const parsed = new Date(value);
+    return new Date(parsed.getTime() - parsed.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  };
+
+  function renderAccount() {
+    const user = session();
+    $('#account').innerHTML = user
+      ? `<span class="muted">${safe(user.email)}</span><button class="button button-quiet" id="signOut">Salir</button>`
+      : '<button class="button button-quiet" id="signIn">Iniciar sesión</button>';
+    $('#signIn')?.addEventListener('click', () => $('#authDialog').showModal());
+    $('#signOut')?.addEventListener('click', () => { localStorage.removeItem(storageKey); renderAccount(); renderWorkshops(); $('#gestion').hidden = true; $('#manageLink').hidden = true; });
+    const groups = user?.groups || [];
+    const admin = groups.includes('admins');
+    $('#gestion').hidden = !admin;
+    $('#manageLink').hidden = !admin;
   }
-};
+
+  function renderWorkshops() {
+    const items = state.items;
+    if (!items.length) {
+      $('#workshops').innerHTML = '<p class="muted">Todavía no hay talleres publicados.</p>';
+      return;
+    }
+    $('#workshops').innerHTML = items.map((item) => `
+      <article class="workshop-card">
+        <span class="category">${safe(item.category)}</span>
+        <h3>${safe(item.name)}</h3>
+        <p>${safe(item.description)}</p>
+        <div class="meta"><span>${safe(item.location)}</span><span>${date(item.startAt)}</span><span>${Math.max(0, item.capacity - item.registeredCount)} cupos</span></div>
+        <div class="card-actions">${session() ? `<button class="button" data-register="${safe(item.id)}">Inscribirme</button>` : '<button class="button" data-sign-in>Inicia sesión para inscribirte</button>'}${session()?.groups?.includes('admins') ? ` <button class="button button-quiet" data-edit="${safe(item.id)}">Editar</button> <button class="button button-quiet" data-cancel="${safe(item.id)}">Cancelar</button>` : ''}</div>
+      </article>`).join('');
+    document.querySelectorAll('[data-register]').forEach((button) => button.addEventListener('click', async () => {
+      try { await api(`/workshops/${encodeURIComponent(button.dataset.register)}/register`, { method: 'POST', body: '{}' }); notice('Tu inscripción quedó confirmada.'); await loadWorkshops(); }
+      catch (error) { notice(error.message, true); }
+    }));
+    document.querySelectorAll('[data-cancel]').forEach((button) => button.addEventListener('click', async () => {
+      if (!window.confirm('¿Cancelar este taller?')) return;
+      try { await api(`/workshops/${encodeURIComponent(button.dataset.cancel)}`, { method: 'DELETE' }); notice('Taller cancelado.'); await loadWorkshops(); }
+      catch (error) { notice(error.message, true); }
+    }));
+    document.querySelectorAll('[data-edit]').forEach((button) => button.addEventListener('click', () => {
+      const item = state.items.find((workshop) => workshop.id === button.dataset.edit);
+      if (!item) return;
+      const form = $('#workshopForm');
+      form.elements.name.value = item.name;
+      form.elements.category.value = item.category;
+      form.elements.location.value = item.location;
+      form.elements.capacity.value = item.capacity;
+      form.elements.startAt.value = dateInput(item.startAt);
+      form.elements.endAt.value = dateInput(item.endAt);
+      form.elements.description.value = item.description;
+      form.dataset.editId = item.id;
+      $('#workshopFormTitle').textContent = 'Editar taller';
+      $('#saveWorkshop').textContent = 'Guardar cambios';
+      $('#cancelEdit').hidden = false;
+      $('#gestion').scrollIntoView({ behavior: 'smooth' });
+    }));
+    document.querySelectorAll('[data-sign-in]').forEach((button) => button.addEventListener('click', () => $('#authDialog').showModal()));
+  }
+
+  async function loadWorkshops(append = false) {
+    try {
+      const params = new URLSearchParams({ limit: '12' });
+      if (state.category) params.set('category', state.category);
+      if (append && state.nextToken) params.set('nextToken', state.nextToken);
+      const result = await api(`/workshops?${params}`);
+      state.items = append ? [...state.items, ...result.items] : result.items;
+      state.nextToken = result.nextToken;
+      renderWorkshops();
+      $('#loadMore').hidden = !state.nextToken;
+      const categories = [...new Set(state.items.map((item) => item.category))];
+      const current = $('#categoryFilter').value;
+      $('#categoryFilter').innerHTML = '<option value="">Todas</option>' + categories.map((name) => `<option value="${safe(name)}">${safe(name)}</option>`).join('');
+      $('#categoryFilter').value = current;
+    } catch (error) {
+      $('#workshops').innerHTML = `<p class="muted">No fue posible cargar los talleres. Revisa la configuración de la API. (${safe(error.message)})</p>`;
+    }
+  }
+
+  async function authenticate(email, password) {
+    const response = await fetch(`https://cognito-idp.${config.region}.amazonaws.com/`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-amz-json-1.1', 'x-amz-target': 'AWSCognitoIdentityProviderService.InitiateAuth' },
+      body: JSON.stringify({ AuthFlow: 'USER_PASSWORD_AUTH', ClientId: config.clientId, AuthParameters: { USERNAME: email, PASSWORD: password } }),
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.message || 'No se pudo iniciar sesión.');
+    const idToken = body.AuthenticationResult.IdToken;
+    const claims = JSON.parse(atob(idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    const user = { idToken, email: claims.email || email, groups: claims['cognito:groups'] || [] };
+    localStorage.setItem(storageKey, JSON.stringify(user));
+    return user;
+  }
+
+  $('#authForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    try {
+      await authenticate(values.email, values.password);
+      $('#authDialog').close();
+      event.currentTarget.reset();
+      renderAccount();
+      await loadWorkshops();
+      notice('Sesión iniciada.');
+    } catch (error) { notice(error.message, true); }
+  });
+  $('#workshopForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = Object.fromEntries(new FormData(event.currentTarget));
+    const iso = (value) => new Date(value).toISOString();
+    try {
+      const editId = event.currentTarget.dataset.editId;
+      await api(editId ? `/workshops/${encodeURIComponent(editId)}` : '/workshops', {
+        method: editId ? 'PUT' : 'POST',
+        body: JSON.stringify({ ...form, capacity: Number(form.capacity), startAt: iso(form.startAt), endAt: iso(form.endAt) }),
+      });
+      clearEditMode();
+      event.currentTarget.reset();
+      notice(editId ? 'Cambios guardados.' : 'Taller publicado.');
+      await loadWorkshops();
+    } catch (error) { notice(error.message, true); }
+  });
+  function clearEditMode() {
+    const form = $('#workshopForm');
+    delete form.dataset.editId;
+    $('#workshopFormTitle').textContent = 'Crear un taller';
+    $('#saveWorkshop').textContent = 'Publicar taller';
+    $('#cancelEdit').hidden = true;
+  }
+  $('#cancelEdit').addEventListener('click', () => { $('#workshopForm').reset(); clearEditMode(); });
+  $('#categoryFilter').addEventListener('change', async (event) => { state.category = event.target.value; state.items = []; state.nextToken = null; await loadWorkshops(); });
+  $('#loadMore').addEventListener('click', () => loadWorkshops(true));
+
+  renderAccount();
+  if (!config.apiUrl || config.apiUrl.includes('YOUR_')) {
+    $('#workshops').innerHTML = '<p class="muted">La interfaz está lista. Despliega la infraestructura y ejecuta deploy-frontend.ps1 para conectar la API.</p>';
+  } else loadWorkshops();
+})();

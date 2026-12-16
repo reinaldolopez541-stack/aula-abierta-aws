@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#142b40">
+  <title>Aula Abierta | Demostración local</title>
+  <style>
+    :root{font-family:Arial,Helvetica,sans-serif;color:#172c3e;background:#f5f8fa;--navy:#142b40;--blue:#27658c;--green:#378064;--mint:#c8efdf;--muted:#657787;--line:#dbe4ea;--amber:#fff1d6;--red:#a44444}*{box-sizing:border-box}body{margin:0}.top{background:var(--navy);color:#fff;padding:22px max(5vw,20px);display:flex;align-items:center;justify-content:space-between;gap:20px}.brand{font-weight:700;font-size:19px;display:flex;align-items:center;gap:10px}.mark{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--mint);color:var(--navy)}.top-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.btn{border:0;border-radius:7px;padding:10px 14px;background:var(--blue);color:#fff;font-weight:700;cursor:pointer}.btn:hover{filter:brightness(.93)}.btn.light{background:#fff;color:var(--navy)}.btn.green{background:var(--green)}.btn.danger{background:#f8e5e5;color:var(--red)}.btn:disabled{opacity:.55;cursor:default}.banner{background:#e8f5ee;border-bottom:1px solid #cfe5d8;padding:14px max(5vw,20px);font-size:14px;line-height:1.5}.banner strong{color:#1e6044}.wrap{max-width:1180px;margin:0 auto;padding:34px 22px 70px}.hero{padding:34px 38px;border-radius:14px;background:linear-gradient(120deg,#18364c,#286786);color:#fff}.eyebrow{font-size:11px;letter-spacing:.13em;font-weight:700;color:#8fdbbb}.hero h1{font-size:clamp(31px,5vw,48px);line-height:1.08;margin:12px 0}.hero p{color:#d4e2e9;max-width:650px;line-height:1.6}.bar{display:flex;justify-content:space-between;align-items:end;gap:16px;margin:36px 0 17px}.bar h2{margin:5px 0;font-size:27px}.bar p{margin:0;color:var(--muted);font-size:14px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.card,.panel{border:1px solid var(--line);border-radius:12px;background:#fff;padding:21px}.card{display:flex;flex-direction:column;min-height:246px}.category{font-size:11px;font-weight:bold;letter-spacing:.08em;color:var(--green);text-transform:uppercase}.card h3{font-size:20px;margin:11px 0 7px}.desc{color:#617383;line-height:1.5;margin:0}.meta{display:flex;gap:12px;flex-wrap:wrap;color:#465c6e;font-size:12px;margin-top:auto;padding-top:18px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}.panel{margin-top:25px}.form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px}.field{display:grid;gap:6px;color:#536778;font-size:13px}.field.wide{grid-column:1/-1}input,textarea{width:100%;padding:10px;border:1px solid #cbd6de;border-radius:7px;font:inherit;color:#172c3e}textarea{resize:vertical}.form-actions{grid-column:1/-1;display:flex;gap:8px}.events{margin-top:26px}.events-head{display:flex;justify-content:space-between;align-items:center}.events-head h2{font-size:22px;margin:0}.event-list{display:grid;gap:9px;margin-top:14px}.event{display:grid;grid-template-columns:140px 1fr;gap:12px;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:13px}.event time{color:var(--muted)}.event strong{color:var(--blue)}.empty{color:var(--muted);font-size:14px;padding:12px 0}.toast{position:fixed;right:22px;bottom:22px;max-width:min(420px,calc(100% - 44px));padding:14px 18px;border-radius:9px;background:var(--navy);color:#fff;box-shadow:0 10px 32px #142b4033;display:none;z-index:2}.toast.show{display:block}.toast.error{background:#8e3333}.sim-tag{display:inline-block;background:var(--amber);color:#634710;border-radius:30px;padding:5px 9px;font-size:11px;font-weight:700;margin-left:7px}@media(max-width:700px){.top{align-items:flex-start;flex-direction:column}.grid,.form-grid{grid-template-columns:1fr}.field.wide,.form-actions{grid-column:auto}.bar{align-items:flex-start;flex-direction:column}.event{grid-template-columns:1fr;gap:4px}.hero{padding:27px 24px}}
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="mark">A</span> Aula Abierta <span class="sim-tag">DEMO LOCAL</span></div>
+    <div class="top-actions">
+      <label for="role" style="font-size:13px;color:#d5e2e8">Ver como</label>
+      <select id="role" class="btn light" aria-label="Cambiar rol"><option value="student">Estudiante</option><option value="admin">Administrador</option></select>
+      <button id="reset" class="btn light" type="button">Reiniciar demo</button>
+    </div>
+  </header>
+  <div class="banner"><strong>Sin conexión a AWS ni cargos.</strong> Esta página simula Cognito, DynamoDB, EventBridge y SNS en este navegador. Los datos se guardan localmente y no salen de tu equipo.</div>
+  <main class="wrap">
+    <section class="hero">
+      <div class="eyebrow">FORMACIÓN PROFESIONAL</div>
+      <h1>Aprende algo que puedas aplicar mañana.</h1>
+      <p>Consulta los talleres disponibles, reserva un cupo y observa cómo la aplicación simula el evento de inscripción.</p>
+    </section>
+    <section>
+      <div class="bar"><div><div class="eyebrow" style="color:#378064">CATÁLOGO</div><h2>Próximos talleres</h2><p id="roleHint"></p></div><label class="field">Categoría<select id="filter"><option value="">Todas</option></select></label></div>
+      <div id="workshops" class="grid"></div>
+    </section>
+    <section id="adminPanel" class="panel" hidden>
+      <div class="eyebrow" style="color:#378064">ADMINISTRACIÓN SIMULADA</div>
+      <h2 id="formTitle" style="margin:7px 0 18px">Publicar un taller</h2>
+      <form id="workshopForm" class="form-grid">
+        <label class="field">Nombre<input name="name" required maxlength="100" placeholder="Ej. Fundamentos de análisis de datos"></label>
+        <label class="field">Categoría<input name="category" required maxlength="50" placeholder="Tecnología"></label>
+        <label class="field">Ubicación<input name="location" required maxlength="80" placeholder="Ciudad de Panamá"></label>
+        <label class="field">Fecha y hora<input name="startAt" type="datetime-local" required></label>
+        <label class="field">Cupos<input name="capacity" type="number" min="1" max="500" value="20" required></label>
+        <label class="field wide">Descripción<textarea name="description" rows="2" required maxlength="300" placeholder="Qué aprenderán las personas"></textarea></label>
+        <div class="form-actions"><button class="btn green" id="save" type="submit">Publicar taller</button><button class="btn light" id="cancelEdit" type="button" hidden>Salir de edición</button></div>
+      </form>
+    </section>
+    <section class="events">
+      <div class="events-head"><div><div class="eyebrow" style="color:#378064">EVENTOS SIMULADOS</div><h2>Registro de actividad</h2></div><button id="clearEvents" class="btn light" type="button">Limpiar registro</button></div>
+      <div id="events" class="event-list"></div>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status"></div>
+  <script>
+  (() => {
+    'use strict';
+    const key = 'aula-abierta-demo-v1';
+    const oneDay = 24 * 60 * 60 * 1000;
+    const localDate = (days) => {
+      const date = new Date(Date.now() + days * oneDay);
+      date.setHours(10, 0, 0, 0);
+      return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    };
+    const seeds = [
+      { id: 'demo-aws-basics', name: 'Fundamentos de computación en la nube', category: 'Tecnología', location: 'Ciudad de Panamá', startAt: localDate(14), capacity: 18, description: 'Conceptos básicos de nube, servicios y arquitectura serverless.', registrations: [], status: 'scheduled' },
+      { id: 'demo-data', name: 'Análisis de datos con hojas de cálculo', category: 'Datos', location: 'Modalidad virtual', startAt: localDate(22), capacity: 12, description: 'Organiza datos, crea indicadores y comunica resultados.', registrations: [], status: 'scheduled' },
+    ];
+    const read = () => { try { const value = JSON.parse(localStorage.getItem(key)); return value && Array.isArray(value.workshops) ? value : { workshops: seeds, events: [] }; } catch { return { workshops: seeds, events: [] }; } };
+    let state = read();
+    let role = 'student';
+    let editing = null;
+    const $ = (selector) => document.querySelector(selector);
+    const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+    const fmt = (value) => new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
+    const save = () => { try { localStorage.setItem(key, JSON.stringify(state)); } catch { /* La demo continúa en memoria si el navegador bloquea file:// storage. */ } };
+    let toastTimer;
+    const toast = (message, error = false) => { const el = $('#toast'); el.textContent = message; el.classList.toggle('error', error); el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 3200); };
+    const addEvent = (type, workshop, message) => {
+      state.events.unshift({ id: `${Date.now()}-${Math.random()}`, at: new Date().toISOString(), type, workshop: workshop.name, message });
+      state.events = state.events.slice(0, 12);
+      save();
+      renderEvents();
+    };
+    const activeWorkshops = () => state.workshops.filter((item) => item.status === 'scheduled');
+
+    function renderFilter() {
+      const select = $('#filter');
+      const current = select.value;
+      const categories = [...new Set(activeWorkshops().map((item) => item.category))].sort();
+      select.innerHTML = '<option value="">Todas</option>' + categories.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
+      select.value = categories.includes(current) ? current : '';
+    }
+    function renderWorkshops() {
+      renderFilter();
+      const category = $('#filter').value;
+      const list = activeWorkshops().filter((item) => !category || item.category === category);
+      $('#roleHint').textContent = role === 'student' ? 'Inscríbete como estudiante de demostración.' : 'Crea, edita o cancela talleres como administrador de demostración.';
+      $('#adminPanel').hidden = role !== 'admin';
+      $('#workshops').innerHTML = list.length ? list.map((item) => {
+        const registered = item.registrations.includes('student-demo');
+        const remaining = Math.max(0, item.capacity - item.registrations.length);
+        const studentButton = registered
+          ? `<button class="btn light" data-register="${escapeHtml(item.id)}">Reintentar inscripción</button>`
+          : `<button class="btn" data-register="${escapeHtml(item.id)}" ${remaining === 0 ? 'disabled' : ''}>Inscribirme</button>`;
+        const adminButtons = role === 'admin' ? `<button class="btn light" data-edit="${escapeHtml(item.id)}">Editar</button><button class="btn danger" data-cancel="${escapeHtml(item.id)}">Cancelar</button><button class="btn light" data-reminder="${escapeHtml(item.id)}">Simular recordatorio</button>` : '';
+        return `<article class="card"><span class="category">${escapeHtml(item.category)}</span><h3>${escapeHtml(item.name)}</h3><p class="desc">${escapeHtml(item.description)}</p><div class="meta"><span>${escapeHtml(item.location)}</span><span>${fmt(item.startAt)}</span><span>${remaining} cupos libres</span><span>${item.registrations.length} inscrito(s)</span></div><div class="actions">${role === 'student' ? studentButton : adminButtons}</div></article>`;
+      }).join('') : '<p class="empty">No hay talleres para esta categoría.</p>';
+      document.querySelectorAll('[data-register]').forEach((button) => button.addEventListener('click', () => register(button.dataset.register)));
+      document.querySelectorAll('[data-edit]').forEach((button) => button.addEventListener('click', () => beginEdit(button.dataset.edit)));
+      document.querySelectorAll('[data-cancel]').forEach((button) => button.addEventListener('click', () => cancelWorkshop(button.dataset.cancel)));
+      document.querySelectorAll('[data-reminder]').forEach((button) => button.addEventListener('click', () => reminder(button.dataset.reminder)));
+    }
+    function renderEvents() {
+      $('#events').innerHTML = state.events.length ? state.events.map((event) => `<article class="event"><time>${fmt(event.at)}</time><div><strong>${escapeHtml(event.type)}</strong> · ${escapeHtml(event.workshop)}<br>${escapeHtml(event.message)}</div></article>`).join('') : '<p class="empty">Aún no hay eventos. Registra un estudiante o crea un taller para ver el flujo simulado.</p>';
+    }
+    function register(id) {
+      const item = state.workshops.find((workshop) => workshop.id === id && workshop.status === 'scheduled');
+      if (!item) return toast('El taller ya no está disponible.', true);
+      if (item.registrations.includes('student-demo')) {
+        addEvent('REGISTRATION_DUPLICATE_BLOCKED', item, 'Inscripción idempotente: se conservó la reserva existente y no cambió el cupo.');
+        return toast('Ya estabas inscrito. No se creó otra reserva.');
+      }
+      if (item.registrations.length >= item.capacity) return toast('El taller alcanzó su capacidad.', true);
+      item.registrations.push('student-demo');
+      addEvent('STUDENT_REGISTERED', item, 'EventBridge recibió la inscripción y SNS simula un aviso al equipo.');
+      renderWorkshops();
+      toast('Inscripción confirmada. Evento enviado a la simulación de SNS.');
+    }
+    function cancelWorkshop(id) {
+      const item = state.workshops.find((workshop) => workshop.id === id);
+      if (!item || !confirm(`¿Cancelar «${item.name}»?`)) return;
+      item.status = 'cancelled';
+      addEvent('WORKSHOP_CANCELLED', item, 'El taller quedó cancelado y el recordatorio programado se eliminaría.');
+      renderWorkshops();
+      toast('Taller cancelado.');
+    }
+    function reminder(id) {
+      const item = state.workshops.find((workshop) => workshop.id === id);
+      if (!item) return;
+      addEvent('WORKSHOP_REMINDER', item, 'Simulación: EventBridge Scheduler activa la Lambda recordatorio y SNS avisa a sus suscriptores.');
+      toast('Recordatorio de 24 horas simulado.');
+    }
+    function beginEdit(id) {
+      const item = state.workshops.find((workshop) => workshop.id === id);
+      if (!item) return;
+      editing = id;
+      const form = $('#workshopForm');
+      form.elements.name.value = item.name;
+      form.elements.category.value = item.category;
+      form.elements.location.value = item.location;
+      form.elements.startAt.value = new Date(new Date(item.startAt).getTime() - new Date(item.startAt).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      form.elements.capacity.value = item.capacity;
+      form.elements.description.value = item.description;
+      $('#formTitle').textContent = 'Editar taller';
+      $('#save').textContent = 'Guardar cambios';
+      $('#cancelEdit').hidden = false;
+      $('#adminPanel').scrollIntoView({ behavior: 'smooth' });
+    }
+    function clearEdit() {
+      editing = null;
+      $('#formTitle').textContent = 'Publicar un taller';
+      $('#save').textContent = 'Publicar taller';
+      $('#cancelEdit').hidden = true;
+    }
+    $('#workshopForm').addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (role !== 'admin') return;
+      const values = Object.fromEntries(new FormData(event.currentTarget));
+      const start = new Date(values.startAt);
+      if (!Number.isFinite(start.getTime())) return toast('Ingresa una fecha válida.', true);
+      if (editing) {
+        const item = state.workshops.find((workshop) => workshop.id === editing);
+        if (!item) return clearEdit();
+        Object.assign(item, { name: values.name.trim(), category: values.category.trim(), location: values.location.trim(), startAt: start.toISOString(), capacity: Number(values.capacity), description: values.description.trim() });
+        addEvent('WORKSHOP_UPDATED', item, 'Se actualizó el taller y se simuló la actualización del recordatorio.');
+        toast('Cambios guardados.');
+      } else {
+        const item = { id: `local-${Date.now()}`, name: values.name.trim(), category: values.category.trim(), location: values.location.trim(), startAt: start.toISOString(), capacity: Number(values.capacity), description: values.description.trim(), registrations: [], status: 'scheduled' };
+        state.workshops.push(item);
+        addEvent('WORKSHOP_CREATED', item, 'EventBridge recibió el nuevo taller y SNS simula el aviso al equipo.');
+        toast('Taller publicado.');
+      }
+      event.currentTarget.reset();
+      clearEdit();
+      save();
+      renderWorkshops();
+    });
+    $('#cancelEdit').addEventListener('click', () => { $('#workshopForm').reset(); clearEdit(); });
+    $('#role').addEventListener('change', (event) => { role = event.target.value; clearEdit(); $('#workshopForm').reset(); renderWorkshops(); });
+    $('#filter').addEventListener('change', renderWorkshops);
+    $('#clearEvents').addEventListener('click', () => { state.events = []; save(); renderEvents(); });
+    $('#reset').addEventListener('click', () => { if (!confirm('¿Restablecer talleres y eventos de esta demostración?')) return; state = { workshops: seeds.map((item) => ({ ...item, registrations: [] })), events: [] }; role = 'student'; $('#role').value = role; clearEdit(); $('#workshopForm').reset(); save(); renderWorkshops(); renderEvents(); toast('Demo reiniciada.'); });
+    renderWorkshops();
+    renderEvents();
+  })();
+  </script>
+</body>
+</html>
