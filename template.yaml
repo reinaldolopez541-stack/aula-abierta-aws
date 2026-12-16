@@ -1,0 +1,761 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Serverless app to manage professional training workshops.
+
+Parameters:
+  StageName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, prod]
+  EnableWaf:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  BudgetEmail:
+    Type: String
+    Description: Required email recipient for the monthly AWS Budget alert.
+  ConfigureApiGatewayAccountRole:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Set true once if this account and Region has no API Gateway CloudWatch role configured.
+
+Conditions:
+  CreateWaf: !Equals [!Ref EnableWaf, 'true']
+  ConfigureApiGatewayLogs: !Equals [!Ref ConfigureApiGatewayAccountRole, 'true']
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Architectures: [arm64]
+    Timeout: 10
+    MemorySize: 256
+    Tracing: Active
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref WorkshopsTable
+        EVENT_BUS_NAME: !Ref WorkshopsEventBus
+        SNS_TOPIC_ARN: !Ref WorkshopNotifications
+        STAGE: !Ref StageName
+        ALLOWED_ORIGIN: '*'
+    Tags:
+      Project: Workshops
+      Env: !Ref StageName
+
+Resources:
+  WorkshopsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub workshops-${StageName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+        - AttributeName: GSI1SK
+          AttributeType: S
+        - AttributeName: GSI2PK
+          AttributeType: S
+        - AttributeName: GSI2SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+            - AttributeName: GSI1SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: GSI2
+          KeySchema:
+            - AttributeName: GSI2PK
+              KeyType: HASH
+            - AttributeName: GSI2SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !Equals [!Ref StageName, prod]
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref StageName
+
+  WorkshopsUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub workshops-${StageName}
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 10
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          RequireUppercase: true
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      UserPoolTags:
+        Project: Workshops
+        Env: !Ref StageName
+
+  WorkshopsUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub workshops-web-${StageName}
+      UserPoolId: !Ref WorkshopsUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+        - ALLOW_USER_SRP_AUTH
+      PreventUserExistenceErrors: ENABLED
+      AccessTokenValidity: 1
+      IdTokenValidity: 1
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        AccessToken: hours
+        IdToken: hours
+        RefreshToken: days
+
+  WorkshopsAdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: admins
+      Description: Administrators who can manage workshops.
+      UserPoolId: !Ref WorkshopsUserPool
+
+  WorkshopsEventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: !Sub workshops-${StageName}
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref StageName
+
+  WorkshopNotifications:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub workshops-notifications-${StageName}
+      DisplayName: Workshop registration notifications
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref StageName
+
+  WorkshopNotificationRule:
+    Type: AWS::Events::Rule
+    Properties:
+      EventBusName: !Ref WorkshopsEventBus
+      Description: Sends workshop and registration events to SNS.
+      EventPattern:
+        source: [workshops.app]
+        detail-type: [WORKSHOP_CREATED, WORKSHOP_UPDATED, WORKSHOP_CANCELLED, STUDENT_REGISTERED, WORKSHOP_REMINDER]
+      State: ENABLED
+      Targets:
+        - Id: NotificationTopic
+          Arn: !Ref WorkshopNotifications
+
+  WorkshopNotificationTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref WorkshopNotifications]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowEventBridgePublish
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref WorkshopNotifications
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt WorkshopNotificationRule.Arn
+
+  WorkshopApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub workshops-${StageName}
+      StageName: !Ref StageName
+      TracingEnabled: true
+      EndpointConfiguration: REGIONAL
+      Auth:
+        DefaultAuthorizer: CognitoAuthorizer
+        AddDefaultAuthorizerToCorsPreflight: false
+        Authorizers:
+          CognitoAuthorizer:
+            UserPoolArn: !GetAtt WorkshopsUserPool.Arn
+            Identity:
+              Header: Authorization
+              ReauthorizeEvery: 300
+      AccessLogSetting:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod","path":"$context.path","status":"$context.status","latency":"$context.responseLatency"}'
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          ThrottlingRateLimit: 20
+          ThrottlingBurstLimit: 40
+          MetricsEnabled: true
+          LoggingLevel: OFF
+          DataTraceEnabled: false
+      Cors:
+        AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowOrigin: "'*'"
+        MaxAge: "'600'"
+
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/apigateway/workshops-${StageName}
+      RetentionInDays: 30
+
+  ApiGatewayCloudWatchRole:
+    Type: AWS::IAM::Role
+    Condition: ConfigureApiGatewayLogs
+    DeletionPolicy: Retain
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: apigateway.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: WriteWorkshopApiLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:DescribeLogStreams
+                  - logs:PutLogEvents
+                Resource:
+                  - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/apigateway/workshops-*
+                  - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/apigateway/workshops-*:*
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref StageName
+
+  ApiGatewayAccount:
+    Type: AWS::ApiGateway::Account
+    Condition: ConfigureApiGatewayLogs
+    DeletionPolicy: Retain
+    Properties:
+      CloudWatchRoleArn: !GetAtt ApiGatewayCloudWatchRole.Arn
+
+  WorkshopsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: app.handler
+      Description: Workshop catalog, administration and registration API.
+      FunctionName: !Sub workshops-api-${StageName}
+      Environment:
+        Variables:
+          REMINDER_FUNCTION_ARN: !GetAtt WorkshopReminderFunction.Arn
+          REMINDER_ROLE_ARN: !GetAtt ReminderScheduleRole.Arn
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: INFO
+        SystemLogLevel: WARN
+        LogGroup: !Ref WorkshopLambdaLogGroup
+      AutoPublishAlias: live
+      DeploymentPreference:
+        Enabled: true
+        Type: Canary10Percent5Minutes
+        Alarms:
+          - !Ref WorkshopLambdaErrorAlarm
+      Role: !GetAtt WorkshopsFunctionRole.Arn
+      Events:
+        ListWorkshops:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopApi
+            Path: /workshops
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        GetWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopApi
+            Path: /workshops/{id}
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        CreateWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopApi
+            Path: /workshops
+            Method: POST
+        UpdateWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopApi
+            Path: /workshops/{id}
+            Method: PUT
+        DeleteWorkshop:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopApi
+            Path: /workshops/{id}
+            Method: DELETE
+        RegisterStudent:
+          Type: Api
+          Properties:
+            RestApiId: !Ref WorkshopApi
+            Path: /workshops/{id}/register
+            Method: POST
+
+  WorkshopApi5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub workshops-api-5xx-${StageName}
+      AlarmDescription: API Gateway returned server errors during the last five minutes.
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub workshops-${StageName}
+        - Name: Stage
+          Value: !Ref StageName
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  WorkshopLambdaErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub workshops-lambda-errors-${StageName}
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref WorkshopsFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  WorkshopLambdaDurationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub workshops-lambda-duration-${StageName}
+      Namespace: AWS/Lambda
+      MetricName: Duration
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref WorkshopsFunction
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 9000
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  WorkshopLambdaThrottleAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub workshops-lambda-throttles-${StageName}
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref WorkshopsFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  WorkshopLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/workshops-api-${StageName}
+      RetentionInDays: 30
+
+  WorkshopsFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: WorkshopsFunctionAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WorkshopTableAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:Query
+                  - dynamodb:UpdateItem
+                  - dynamodb:TransactWriteItems
+                Resource:
+                  - !GetAtt WorkshopsTable.Arn
+                  - !Sub ${WorkshopsTable.Arn}/index/GSI1
+                  - !Sub ${WorkshopsTable.Arn}/index/GSI2
+              - Sid: PublishWorkshopEvents
+                Effect: Allow
+                Action: events:PutEvents
+                Resource: !GetAtt WorkshopsEventBus.Arn
+              - Sid: ManageWorkshopReminderSchedules
+                Effect: Allow
+                Action:
+                  - scheduler:CreateSchedule
+                  - scheduler:UpdateSchedule
+                  - scheduler:DeleteSchedule
+                Resource: !Sub arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/workshops-${StageName}-*
+              - Sid: PassWorkshopReminderRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt ReminderScheduleRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: scheduler.amazonaws.com
+              - Sid: WriteWorkshopLambdaLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub ${WorkshopLambdaLogGroup.Arn}:*
+              - Sid: WriteXRayTraces
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: '*'
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref StageName
+
+  WorkshopReminderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/workshops-reminder-${StageName}
+      RetentionInDays: 30
+
+  WorkshopsDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub workshops-${StageName}
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric", "x": 0, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "metrics": [
+                  ["AWS/ApiGateway", "Count", "ApiName", "workshops-${StageName}", "Stage", "${StageName}"],
+                  [".", "5XXError", ".", ".", ".", "."],
+                  [".", "Latency", ".", ".", ".", ".", {"stat": "p95", "yAxis": "right"}]
+                ],
+                "period": 300, "region": "${AWS::Region}", "title": "API Gateway: tráfico, errores y latencia", "view": "timeSeries"
+              }
+            },
+            {
+              "type": "metric", "x": 12, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "metrics": [
+                  ["AWS/Lambda", "Invocations", "FunctionName", "workshops-api-${StageName}"],
+                  [".", "Errors", ".", "."],
+                  [".", "Throttles", ".", "."],
+                  [".", "Duration", ".", ".", {"stat": "p95", "yAxis": "right"}]
+                ],
+                "period": 300, "region": "${AWS::Region}", "title": "Lambda: invocaciones, errores, throttles y duración", "view": "timeSeries"
+              }
+            }
+          ]
+        }
+
+  ReminderScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/workshops-${StageName}-*
+      Policies:
+        - PolicyName: InvokeWorkshopReminder
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt WorkshopReminderFunction.Arn
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref StageName
+
+  WorkshopReminderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: reminder.handler
+      FunctionName: !Sub workshops-reminder-${StageName}
+      Description: Publishes the reminder event scheduled one day before a workshop.
+      Role: !GetAtt WorkshopReminderFunctionRole.Arn
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: INFO
+        SystemLogLevel: WARN
+        LogGroup: !Ref WorkshopReminderLogGroup
+
+  WorkshopReminderFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PublishReminderEvent
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: PublishReminderEvent
+                Effect: Allow
+                Action: events:PutEvents
+                Resource: !GetAtt WorkshopsEventBus.Arn
+              - Sid: WriteReminderLambdaLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub ${WorkshopReminderLogGroup.Arn}:*
+              - Sid: WriteXRayTraces
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: '*'
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref StageName
+
+  WebAssetsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref StageName
+
+  WebAssetsOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub workshops-assets-${StageName}
+        Description: Access to the private frontend bucket.
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  WebAssetsDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: WebAssets
+            DomainName: !GetAtt WebAssetsBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt WebAssetsOriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          - Id: WorkshopApi
+            DomainName: !Sub ${WorkshopApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+            OriginPath: !Sub /${StageName}
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+        DefaultCacheBehavior:
+          TargetOriginId: WebAssets
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          CachedMethods: [GET, HEAD, OPTIONS]
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03
+        CacheBehaviors:
+          Items:
+            - PathPattern: /api/*
+              TargetOriginId: WorkshopApi
+              ViewerProtocolPolicy: redirect-to-https
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+              CachedMethods: [GET, HEAD, OPTIONS]
+              Compress: true
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+          Quantity: 1
+        WebACLId: !If [CreateWaf, !GetAtt FrontendWebAcl.Arn, !Ref AWS::NoValue]
+      Tags:
+        - Key: Project
+          Value: Workshops
+        - Key: Env
+          Value: !Ref StageName
+
+  WebAssetsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebAssetsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontRead
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${WebAssetsBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${WebAssetsDistribution}'
+
+  FrontendWebAcl:
+    Type: AWS::WAFv2::WebACL
+    Condition: CreateWaf
+    Properties:
+      Name: !Sub workshops-frontend-${StageName}
+      Scope: CLOUDFRONT
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        CloudWatchMetricsEnabled: true
+        MetricName: !Sub workshops-frontend-${StageName}
+        SampledRequestsEnabled: true
+      Rules:
+        - Name: AWSManagedCommonRuleSet
+          Priority: 1
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: CommonRuleSet
+            SampledRequestsEnabled: true
+        - Name: RateLimit
+          Priority: 2
+          Action:
+            Block: {}
+          Statement:
+            RateBasedStatement:
+              Limit: 1000
+              AggregateKeyType: IP
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: RateLimit
+            SampledRequestsEnabled: true
+
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub Workshops-${StageName}
+        BudgetLimit:
+          Amount: 10
+          Unit: USD
+        TimeUnit: MONTHLY
+        BudgetType: COST
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetEmail
+
+Outputs:
+  ApiUrl:
+    Description: Base URL for the workshops API.
+    Value: !Sub https://${WorkshopApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${StageName}/api/
+  FrontendUrl:
+    Description: CloudFront URL for the web application.
+    Value: !Sub https://${WebAssetsDistribution.DomainName}
+  FrontendBucket:
+    Value: !Ref WebAssetsBucket
+  FrontendDistributionId:
+    Value: !Ref WebAssetsDistribution
+  UserPoolId:
+    Value: !Ref WorkshopsUserPool
+  UserPoolClientId:
+    Value: !Ref WorkshopsUserPoolClient
+  UserPoolRegion:
+    Value: !Ref AWS::Region
+  NotificationsTopicArn:
+    Value: !Ref WorkshopNotifications
+  EventBusName:
+    Value: !Ref WorkshopsEventBus

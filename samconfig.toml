@@ -1,0 +1,17 @@
+version = 0.1
+
+[dev]
+[dev.deploy.parameters]
+stack_name = "workshops-dev"
+resolve_s3 = true
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+parameter_overrides = "StageName=dev EnableWaf=false"
+
+[prod]
+[prod.deploy.parameters]
+stack_name = "workshops-prod"
+resolve_s3 = true
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+parameter_overrides = "StageName=prod EnableWaf=false"
