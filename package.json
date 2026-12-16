@@ -1,0 +1,15 @@
+{
+  "name": "aws-workshops-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "API serverless for workshop registration",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.800.0",
+    "@aws-sdk/client-eventbridge": "^3.800.0",
+    "@aws-sdk/client-scheduler": "^3.800.0",
+    "@aws-sdk/lib-dynamodb": "^3.800.0"
+  }
+}
